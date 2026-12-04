@@ -13,6 +13,8 @@ export interface GameCard {
 }
 
 export interface GameState {
+  revision: number
+  round: number
   selectedCity: City | null
   card: GameCard | null
   photos: Photos

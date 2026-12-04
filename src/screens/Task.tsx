@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { Icon } from '../components/Icon'
 import { useObjectUrl } from '../hooks/useObjectUrl'
-import { preparePhoto, validatePhoto, validatePhotoDimensions } from '../services/photos'
+import { PHOTO_TIMEOUT, PHOTO_TIMEOUT_MESSAGE, preparePhoto, validatePhoto, validatePhotoDimensions } from '../services/photos'
 
 type Props = {
   prompt: string
@@ -18,6 +18,7 @@ export function Task({ prompt, title, photo, onSave, onRemove, onClose }: Props)
   const camera = useRef<HTMLInputElement>(null)
   const gallery = useRef<HTMLInputElement>(null)
   const cancelRemoval = useRef<HTMLButtonElement>(null)
+  const processing = useRef<AbortController | null>(null)
   const [picked, setPicked] = useState<File | null>(null)
   const [decoded, setDecoded] = useState<File | null>(null)
   const [choosing, setChoosing] = useState(false)
@@ -31,6 +32,18 @@ export function Task({ prompt, title, photo, onSave, onRemove, onClose }: Props)
     element?.showModal()
     return () => element?.close()
   }, [])
+
+  useEffect(() => () => processing.current?.abort(), [])
+
+  useEffect(() => {
+    if (!picked || picked === decoded) return
+
+    const timer = window.setTimeout(() => {
+      setPicked(null)
+      setError(PHOTO_TIMEOUT_MESSAGE)
+    }, PHOTO_TIMEOUT)
+    return () => window.clearTimeout(timer)
+  }, [picked, decoded])
 
   useLayoutEffect(() => {
     if (confirmRemoval) cancelRemoval.current?.focus()
@@ -53,13 +66,20 @@ export function Task({ prompt, title, photo, onSave, onRemove, onClose }: Props)
 
   async function save() {
     if (!picked || picked !== decoded || busy) return
+    const controller = new AbortController()
+    processing.current = controller
     setBusy('save')
     setError(null)
     try {
-      await onSave(await preparePhoto(picked))
+      const photo = await preparePhoto(picked, controller.signal)
+      if (!controller.signal.aborted) await onSave(photo)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Не удалось сохранить фотографию. Попробуй ещё раз.')
-      setBusy(null)
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : 'Не удалось сохранить фотографию. Попробуй ещё раз.')
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(null)
+      processing.current = null
     }
   }
 

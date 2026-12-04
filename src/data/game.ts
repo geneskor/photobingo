@@ -2,13 +2,19 @@ import type { City, GameCard, Instrument, Photos, TaskId } from '../types/game'
 import { INSTRUMENT_TASKS, TASKS } from './tasks'
 
 const TASK_IDS = Object.keys(TASKS) as TaskId[]
-const INSTRUMENTS = Object.keys(INSTRUMENT_TASKS) as Instrument[]
 const FIRST_ROW_LENGTH = 3
 
 export const TOTAL_TASKS = TASK_IDS.length
 
 export function createGameCard(city: City, random = Math.random): GameCard {
-  const instrument = INSTRUMENTS[Math.floor(random() * INSTRUMENTS.length)]
+  const instrumentRoll = random()
+  let instrument: Instrument = 'piano'
+  if (instrumentRoll < 0.4) {
+    instrument = 'violin'
+  } else if (instrumentRoll < 0.8) {
+    instrument = 'wind'
+  }
+
   const firstRow = TASK_IDS.slice(0, FIRST_ROW_LENGTH)
   const shuffled = TASK_IDS.slice(FIRST_ROW_LENGTH)
 

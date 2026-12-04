@@ -2,16 +2,22 @@ import { EVENT } from '../../data/event'
 
 export const COLLAGE_FILENAME = `${EVENT.title}-${EVENT.date}.jpg`
 
-export async function saveCollage(blob: Blob, previewUrl: string): Promise<void> {
-  if (window.matchMedia('(pointer: coarse)').matches && typeof navigator.share === 'function') {
+export async function saveCollage(
+  blob: Blob,
+  previewUrl: string,
+  useShare = true,
+): Promise<'handled' | 'share-interrupted'> {
+  if (useShare && window.matchMedia('(pointer: coarse)').matches && typeof navigator.share === 'function') {
     try {
       const files = [new File([blob], COLLAGE_FILENAME, { type: blob.type })]
       if (navigator.canShare?.({ files })) {
         await navigator.share({ files })
-        return
+        return 'handled'
       }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return
+    } catch {
+      // The same browser error can mean cancellation or no available apps.
+      // Offer a fresh tap for downloading instead of assuming either outcome.
+      return 'share-interrupted'
     }
   }
 
@@ -26,7 +32,7 @@ export async function saveCollage(blob: Blob, previewUrl: string): Promise<void>
     document.body.append(link)
     try {
       link.click()
-      return
+      return 'handled'
     } catch {
       URL.revokeObjectURL(downloadUrl)
     } finally {
@@ -35,4 +41,5 @@ export async function saveCollage(blob: Blob, previewUrl: string): Promise<void>
   }
 
   window.location.assign(previewUrl)
+  return 'handled'
 }
