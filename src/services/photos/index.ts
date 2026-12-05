@@ -1,9 +1,18 @@
+import { validatePhotoDimensions } from './dimensions'
+import { getPhotoType } from './format'
+import type { HeifResult } from './heif.worker'
+
+export { validatePhotoDimensions } from './dimensions'
+
 const MAX_FILE_BYTES = 32 * 1024 * 1024
-const MAX_SOURCE_PIXELS = 64_000_000
 const MAX_SIDE = 1600
 const JPEG_QUALITY = 0.88
+const PHOTO_DECODE_MESSAGE = 'Не удалось прочитать изображение. Попробуй другой снимок в JPEG или PNG.'
+const HEIF_DECODE_MESSAGE = 'Не удалось обработать этот снимок HEIC. Попробуй сохранить его в галерее как JPEG.'
 export const PHOTO_TIMEOUT = 20_000
 export const PHOTO_TIMEOUT_MESSAGE = 'Обработка фотографии заняла слишком много времени. Попробуй ещё раз.'
+
+class PhotoDecodeError extends Error {}
 
 interface DecodedPhoto {
   source: HTMLImageElement
@@ -16,13 +25,6 @@ export function validatePhoto(file: Blob): void {
   if (!file.size) throw new Error('Файл фотографии пуст. Выбери другое фото.')
   if (file.size > MAX_FILE_BYTES) {
     throw new Error('Файл слишком большой. Выбери фото размером до 32 МБ.')
-  }
-}
-
-export function validatePhotoDimensions(width: number, height: number): void {
-  if (!width || !height) throw new Error('Не удалось определить размер фотографии.')
-  if (width * height > MAX_SOURCE_PIXELS) {
-    throw new Error('Разрешение фото превышает 64 Мп. Выбери снимок меньшего размера.')
   }
 }
 
@@ -76,9 +78,7 @@ export async function decodePhoto(blob: Blob, signal?: AbortSignal): Promise<Dec
   try {
     await waitForPhoto<void>((resolve, reject) => {
       source.onload = () => resolve()
-      source.onerror = () => reject(new Error(
-        'Не удалось открыть фото. Попробуй другое изображение в формате JPEG или PNG.',
-      ))
+      source.onerror = () => reject(new PhotoDecodeError(PHOTO_DECODE_MESSAGE))
       source.src = url
     }, signal)
 
@@ -104,9 +104,41 @@ export function encodeJpeg(canvas: HTMLCanvasElement, quality: number, message: 
   }, signal)
 }
 
+async function decodeHeif(bytes: ArrayBuffer, signal?: AbortSignal) {
+  const worker = new Worker(new URL('./heif.worker.ts', import.meta.url), { type: 'module' })
+  try {
+    const source = await waitForPhoto<ImageBitmap>((resolve, reject) => {
+      worker.onmessage = ({ data }: MessageEvent<HeifResult>) => {
+        if ('source' in data) resolve(data.source)
+        else reject(new Error(data.error ?? HEIF_DECODE_MESSAGE))
+      }
+      worker.onerror = (event) => {
+        event.preventDefault()
+        reject(new Error(HEIF_DECODE_MESSAGE))
+      }
+      worker.postMessage(bytes, [bytes])
+    }, signal)
+    return { source, width: source.width, height: source.height, dispose: () => source.close() }
+  } finally {
+    worker.terminate()
+  }
+}
+
 export async function preparePhoto(file: File, signal?: AbortSignal): Promise<Blob> {
   validatePhoto(file)
-  const { source, width, height, dispose } = await decodePhoto(file, signal)
+  // Read the file picker snapshot once before previewing it or saving it.
+  const bytes = await waitForPhoto<ArrayBuffer>((resolve, reject) => {
+    file.arrayBuffer().then(resolve, () => reject(new Error(
+      'Не удалось прочитать файл. Сохрани снимок на устройстве и выбери его снова.',
+    )))
+  }, signal)
+  const type = getPhotoType(bytes, file.type)
+  const { source, width, height, dispose } = await decodePhoto(new Blob([bytes], { type }), signal).catch((error: unknown) => {
+    if (error instanceof PhotoDecodeError && /^image\/hei[cf](?:-sequence)?$/.test(type)) {
+      return decodeHeif(bytes, signal)
+    }
+    throw error
+  })
   const canvas = document.createElement('canvas')
 
   try {

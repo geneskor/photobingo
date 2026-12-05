@@ -1,5 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { encodeJpeg, PHOTO_TIMEOUT, PHOTO_TIMEOUT_MESSAGE, validatePhoto, validatePhotoDimensions } from '../src/services/photos'
+import { getPhotoType } from '../src/services/photos/format'
+
+describe('определение формата по содержимому файла', () => {
+  function fileTypeBox(major: string, ...compatible: string[]): ArrayBuffer {
+    const bytes = new TextEncoder().encode(`\0\0\0\0ftyp${major}\0\0\0\0${compatible.join('')}`)
+    new DataView(bytes.buffer).setUint32(0, bytes.length)
+    return bytes.buffer
+  }
+
+  it('распознаёт JPEG без типа и HEIC, помеченный как JPEG', () => {
+    expect(getPhotoType(Uint8Array.of(0xff, 0xd8, 0xff).buffer, '')).toBe('image/jpeg')
+    expect(getPhotoType(fileTypeBox('mif1', 'heic'), 'image/jpeg')).toBe('image/heic')
+  })
+
+  it('отличает HEIF и AVIF, даже если у них общий совместимый бренд', () => {
+    expect(getPhotoType(fileTypeBox('mif1'), '')).toBe('image/heif')
+    expect(getPhotoType(fileTypeBox('avif', 'mif1'), 'application/octet-stream')).toBe('image/avif')
+  })
+})
 
 describe('проверка фотографии', () => {
   it('отклоняет пустые файлы', () => {

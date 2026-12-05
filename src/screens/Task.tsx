@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { Icon } from '../components/Icon'
 import { useObjectUrl } from '../hooks/useObjectUrl'
-import { PHOTO_TIMEOUT, PHOTO_TIMEOUT_MESSAGE, preparePhoto, validatePhoto, validatePhotoDimensions } from '../services/photos'
+import { preparePhoto } from '../services/photos'
 
 type Props = {
   prompt: string
@@ -13,19 +13,25 @@ type Props = {
   onClose: () => void
 }
 
+function openPicker(input: HTMLInputElement | null) {
+  if (!input) return
+  input.value = ''
+  input.click()
+}
+
 export function Task({ prompt, title, photo, onSave, onRemove, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const camera = useRef<HTMLInputElement>(null)
   const gallery = useRef<HTMLInputElement>(null)
   const cancelRemoval = useRef<HTMLButtonElement>(null)
   const processing = useRef<AbortController | null>(null)
-  const [picked, setPicked] = useState<File | null>(null)
-  const [decoded, setDecoded] = useState<File | null>(null)
+  const [picked, setPicked] = useState<Blob | null>(null)
+  const [preparing, setPreparing] = useState(false)
   const [choosing, setChoosing] = useState(false)
   const [confirmRemoval, setConfirmRemoval] = useState(false)
   const [busy, setBusy] = useState<'save' | 'remove' | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const url = useObjectUrl(picked ?? photo)
+  const url = useObjectUrl(preparing ? null : picked ?? photo)
 
   useLayoutEffect(() => {
     const element = dialog.current
@@ -35,51 +41,45 @@ export function Task({ prompt, title, photo, onSave, onRemove, onClose }: Props)
 
   useEffect(() => () => processing.current?.abort(), [])
 
-  useEffect(() => {
-    if (!picked || picked === decoded) return
-
-    const timer = window.setTimeout(() => {
-      setPicked(null)
-      setError(PHOTO_TIMEOUT_MESSAGE)
-    }, PHOTO_TIMEOUT)
-    return () => window.clearTimeout(timer)
-  }, [picked, decoded])
-
   useLayoutEffect(() => {
     if (confirmRemoval) cancelRemoval.current?.focus()
   }, [confirmRemoval])
 
-  function selectPhoto(event: ChangeEvent<HTMLInputElement>) {
+  async function selectPhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0]
-    event.currentTarget.value = ''
-    if (!file) return
+    if (!file || busy) return
 
+    processing.current?.abort()
+    const controller = new AbortController()
+    processing.current = controller
+    setPicked(null)
+    setPreparing(true)
     setError(null)
     try {
-      validatePhoto(file)
-      setDecoded(null)
-      setPicked(file)
+      const prepared = await preparePhoto(file, controller.signal)
+      if (!controller.signal.aborted) setPicked(prepared)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Не удалось открыть выбранную фотографию.')
+      if (!controller.signal.aborted) {
+        setError(reason instanceof Error ? reason.message : 'Не удалось открыть выбранную фотографию.')
+      }
+    } finally {
+      if (processing.current === controller) {
+        processing.current = null
+        setPreparing(false)
+      }
     }
   }
 
   async function save() {
-    if (!picked || picked !== decoded || busy) return
-    const controller = new AbortController()
-    processing.current = controller
+    if (!picked || preparing || busy) return
     setBusy('save')
     setError(null)
     try {
-      const photo = await preparePhoto(picked, controller.signal)
-      if (!controller.signal.aborted) await onSave(photo)
+      await onSave(picked)
     } catch (reason) {
-      if (!controller.signal.aborted) {
-        setError(reason instanceof Error ? reason.message : 'Не удалось сохранить фотографию. Попробуй ещё раз.')
-      }
+      setError(reason instanceof Error ? reason.message : 'Не удалось сохранить фотографию. Попробуй ещё раз.')
     } finally {
-      if (!controller.signal.aborted) setBusy(null)
-      processing.current = null
+      setBusy(null)
     }
   }
 
@@ -115,33 +115,21 @@ export function Task({ prompt, title, photo, onSave, onRemove, onClose }: Props)
         <p className="task-prompt">{prompt}</p>
         <h2 className="task-title" id="task-title">{title}</h2>
         <div className={`photo-preview${url ? ' has-photo' : ''}`}>
-          {url ? (
+          {preparing ? (
+            <div className="placeholder" role="status">Обрабатываем фото…</div>
+          ) : url ? (
             <img
               src={url}
               alt={picked ? 'Предпросмотр выбранной фотографии' : 'Сохранённая фотография'}
-              onLoad={(event) => {
-                if (!picked) return
-                const { naturalWidth, naturalHeight } = event.currentTarget
-                try {
-                  validatePhotoDimensions(naturalWidth, naturalHeight)
-                  setDecoded(picked)
-                } catch (reason) {
-                  setPicked(null)
-                  setError(reason instanceof Error ? reason.message : 'Не удалось открыть выбранную фотографию.')
-                }
-              }}
               onError={() => {
-                if (picked) {
-                  setPicked(null)
-                  setDecoded(null)
-                }
-                setError('Не удалось открыть фотографию. Выбери другой файл, например JPEG или PNG.')
+                if (picked) setPicked(null)
+                setError('Не удалось показать фотографию. Попробуй выбрать её снова.')
               }}
             />
           ) : <div className="placeholder"><Icon name="camera" /></div>}
         </div>
         <input ref={camera} className="photo-input" type="file" accept="image/*" capture="user" onChange={selectPhoto} hidden />
-        <input ref={gallery} className="photo-input" type="file" accept="image/*" onChange={selectPhoto} hidden />
+        <input ref={gallery} className="photo-input" type="file" accept="image/*,.heic,.heif" onChange={selectPhoto} hidden />
         {error && <p className="notice notice-error" role="alert">{error}</p>}
 
         {confirmRemoval ? (
@@ -159,25 +147,27 @@ export function Task({ prompt, title, photo, onSave, onRemove, onClose }: Props)
         ) : (
           <div className="photo-actions">
             {picked && (
-              <button type="button" className="primary-button" onClick={() => void save()} disabled={!!busy || picked !== decoded}>
+              <button type="button" className="primary-button" onClick={() => void save()} disabled={!!busy}>
                 <Icon name="check" />
                 {busy === 'save' ? 'Сохраняем…' : 'Подтвердить фото'}
               </button>
             )}
-            {(!photo || choosing || picked) ? (
+            {(!photo || choosing || preparing || picked) ? (
               <>
-                <button type="button" className={picked ? 'secondary-button' : 'primary-button'} onClick={() => camera.current?.click()} disabled={!!busy}>
+                <button type="button" className={picked ? 'secondary-button' : 'primary-button'} onClick={() => openPicker(camera.current)} disabled={!!busy}>
                   <Icon name="camera" />
                   Сделать фото
                 </button>
-                <button type="button" className="secondary-button" onClick={() => gallery.current?.click()} disabled={!!busy}>
+                <button type="button" className="secondary-button" onClick={() => openPicker(gallery.current)} disabled={!!busy}>
                   <Icon name="image" />
                   Выбрать из галереи
                 </button>
                 {photo && (
                   <button type="button" className="text-button" disabled={!!busy} onClick={() => {
+                    processing.current?.abort()
+                    processing.current = null
+                    setPreparing(false)
                     setPicked(null)
-                    setDecoded(null)
                     setChoosing(false)
                     setError(null)
                   }}>
